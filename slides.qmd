@@ -1,0 +1,525 @@
+---
+#- para el trabajo INDIVIDUAL: borra este fichero y las 3 líneas de "Slides" en _quarto.yml
+title: "Análisis de los resultados electorales en España"   #- CAMBIALO !!!
+author: "Martín Guillén Sebastiá, Alona Shendrik, Valentino Verdejo Campos"             #- CAMBIALO !!!
+date: 2026-12-23                                              #- CAMBIALO !!! (formato YYYY-MM-DD)
+format:
+  revealjs:
+    theme: simple                 #- {default, simple, dark, night, moon, serif, solarized, sky, beige, league, blood}
+    slide-number: c/t
+    transition: fade
+    width: 1600
+    height: 900
+    fig-width: 14
+    fig-height: 7
+    fig-align: center
+    scrollable: true
+    footer: "Slides hechas con [Quarto](https://quarto.org/). Licencia [CC BY](https://creativecommons.org/licenses/by/4.0/deed.es). [Volver a la web](index.html)"
+    title-slide-attributes:
+      data-background-color: "#2c3e50"   #- color de fondo de la slide del título
+execute:
+  echo: false                   #- en las slides no se ve el código
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: preparacion
+#| include: false
+library(tidyverse)
+library(dplyr)
+library(plotly)
+library(tidyr)
+library(mapSpain)
+library(readr)
+library(readxl)
+library(patchwork)
+library(ggplot2)
+library(ggiraph)
+library(plotly)
+library(forcats)
+library(stringr)
+library(gganimate)
+library(gifski)
+
+
+df_congreso <- read_excel("./Datos/Elecciones-Congreso.xlsx", skip = 3) |> 
+  janitor::clean_names()
+
+df_europea <- rio::import("./Datos/Elecciones-al-Parlamento-Europeo.xlsx", skip =3)
+
+df_limpio_europea <- janitor::clean_names(df_europea)
+
+options(scipen = 999)
+
+df_votos <- df_congreso |> 
+  rename_with(~str_remove(.x, "^x\\d+_"),
+              cols = matches("^x\\d+_")) |> 
+  filter(descripcion %in% c("Electores","Electores CER","Votantes",
+                            "Votos Válidos","Votos nulos","Votos en blanco",
+                            "Votos a candidaturas","Escaños")) |> 
+  select(-c(total_escanos_nacional, codigo_eleccion)) |> 
+  pivot_longer(
+    cols = -c(fecha, tipo_eleccion, descripcion),
+    names_to = "provincia",
+    values_to = "registro") 
+
+df_votantes <- df_votos |> 
+  filter(descripcion == "Votantes")
+
+df_electores <- df_votos |> 
+  filter(descripcion == "Electores")
+
+# Totales nacionales de electores y votantes
+df_total_electores <- df_electores |> 
+  group_by(fecha) |> 
+  summarise(total_electores = sum(registro)) |> 
+  ungroup() 
+
+df_total_votantes <- df_votantes |> 
+  group_by(fecha) |> 
+  summarise(total_votantes = sum(registro)) |> 
+  ungroup()
+
+df_total2 <- left_join(df_total_votantes, df_total_electores, join_by(fecha)) |> 
+  pivot_longer(
+    cols = -fecha,
+    names_to = "estado",
+    values_to = "registro")
+
+# Agrupaciones políticas: Congreso y europeas
+df_congreso_valido <- df_congreso |> 
+  mutate(fecha = as.Date(fecha)) |> 
+  filter(descripcion %in% "Votos válidos") |> 
+  pivot_longer(
+    cols = 5:56,
+    names_to = "provincia",
+    values_to = "total")
+
+resultados_congreso <- df_congreso %>%
+  mutate(fecha = as.Date(fecha)) %>% 
+  filter(!(descripcion %in% c("Electores", "Votantes", "Electores CER", "Votos válidos", "Votos nulos", "Votos a candidaturas", "Electores CERA", "Votantes CERA", "Votos válidos CERA", "Votos nulos CERA", "Votos a candidaturas CERA")),
+         !str_detect(descripcion, "Escaños"),
+         !str_detect(descripcion, "CERA")) %>%
+  pivot_longer(5:56,
+               names_to = "provincia",
+               values_to = "valor")   
+
+cuotas_congreso <- resultados_congreso %>%
+  left_join(df_congreso_valido %>%  
+              select(fecha, provincia, total),
+            join_by(fecha, provincia)) %>% 
+  mutate(porcentaje = (valor/total)*100) |> 
+  mutate(agrupacion = case_when(
+    str_detect(descripcion, "PSOE|P\\.S\\.O\\.E\\.|PARTIT DELS SOCIALISTES DE CATALUNYA|PARTIDO SOCIALISTA OBRERO|PSDE?G|PSE-EE") ~ "Socialistas",
+    str_detect(descripcion, "PARTIDO POPULAR|PARTIT POPULAR|\\bPP\\b|\\bP\\.P\\.\\b|ALIANZA POPULAR|COALICION POPULAR|COALICIÓN POPULAR|AP-PDP") ~ "Populares",
+    str_detect(descripcion, "CIUDADANOS-PARTIDO DE LA CIUDADANÍA|\\bC'?S\\b")~"Ciudadanos",
+    str_detect(descripcion, "UNION DE CENTRO DEMOCRATICO|\\bUCD\\b")~"UCD",
+    str_detect(descripcion, "CENTRO DEMOCRATICO Y SOCIAL|\\bCDS\\b")~"CDS",
+    str_detect(descripcion, "PARTIDO COMUNISTA DE ESPAÑA|\\bPCE\\b|PSUC-PCE|IZQUIERDA UNIDA|\\bIU\\b|PODEMOS|EN COMÚ PODEM|UNIDAS PODEMOS|UNIDOS PODEMOS|\\bSUMAR\\b") ~ "PCE / IU / Podemos / SUMAR",
+    str_detect(descripcion, "VOX") ~ "Vox",
+    str_detect(descripcion, "CONVERGENCIA I UNIO|CONVERGÈNCIA I UNIÓ|\\bCIU\\b|JUNTS|JXCAT|DEMOCRÀCIA I LLIBERTAT|PDCAT|PARTIT DEMOCRATA|ESQUERRA REPUBLICANA|\\bERC\\b|ERC-CATS|CONVERGÈNCIA DEMOCRÀTICA DE CATALUNYA") ~ "Nacionalistas catalanes",
+    str_detect(descripcion, "BILDU|AMAIUR|HERRI BATASUNA|\\bHB\\b|EUSKADIKO EZKERRA|\\bEE\\b|EUSKO ALKARTASUNA|\\bEA\\b|ARALAR|NACIONALISTA VASCO|\\bPNV\\b|EAJ-PNV|EAJ/PNV|EUSKAL HERRIA") ~ "Nacionalistas vascos",
+    str_detect(descripcion, "COALICION CANARIA|COALICIÓN CANARIA|\\bCC\\b|BLOQUE NACIONALISTA GALEGO|\\bBNG\\b|TERUEL EXISTE|COMPROMIS|COMPROMÍS|MÁS PAÍS|MAS PAIS|UPN|UNION DEL PUEBLO NAVARRO|UNIÓN DEL PUEBLO NAVARRO|FORO ASTURIAS|PARTIDO REGIONALISTA DE CANTABRIA|\\bPRC\\b|NUEVA CANARIAS|\\bNC\\b|NAVARRA SUMA|PARTIDO ANDALUCISTA|\\bPSA\\b") ~ "Otros regionalistas",
+    str_detect(descripcion, "Votos en blanco") ~ "Votos en blanco",
+    TRUE ~ "Otros"))
+
+votos_congreso <- cuotas_congreso|> 
+  group_by(fecha, agrupacion) |> 
+  summarise(
+    votos = sum(valor, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+colores_partido <- c(
+  "Votos en blanco" = "white",
+  "Socialistas" = "red",
+  "Populares" = "blue",
+  "Vox" = "green",
+  "UCD" = "#1B5E20",
+  "Ciudadanos" = "orange",
+  "CDS" = "#D4A017",
+  "PCE / IU / Podemos / SUMAR" = "purple",
+  "Otros" = "grey",
+  "Nacionalistas vascos" = "black",
+  "Nacionalistas catalanes" = "#008B8B",
+  "Otros regionalistas" = "#7F8C8D")
+
+
+validos_europea <- df_limpio_europea %>%
+  mutate(fecha = as.Date(fecha)) %>% 
+  filter(descripcion %in% "Votos válidos") %>%
+  tidyr::pivot_longer(5:56,
+                      names_to = "provincia",
+                      values_to = "total")
+
+resultados_europea <- df_limpio_europea %>%
+  mutate(fecha = as.Date(fecha)) %>% 
+  filter(!(descripcion %in% c("Electores", "Votantes", "Electores CER", "Votos válidos", "Votos nulos", "Votos a candidaturas", "Electores CERA", "Votantes CERA", "Votos válidos CERA", "Votos nulos CERA", "Votos a candidaturas CERA")),
+         !str_detect(descripcion, "CERA")) %>%
+  tidyr::pivot_longer(5:56,
+                      names_to = "provincia",
+                      values_to = "valor")
+
+cuotas_europea <- resultados_europea %>%
+  left_join(validos_europea %>%  
+              select(fecha, provincia, total),
+            join_by(fecha, provincia)) %>% 
+  mutate(porcentaje = (valor/total)*100)
+
+cuotas_europea <- cuotas_europea %>% 
+  mutate(agrupacion = case_when(
+    str_detect(descripcion, regex("PSOE|P\\.S\\.O\\.E\\.|PARTIT DELS SOCIALISTES DE CATALUNYA|PARTIDO SOCIALISTA OBRERO|PSDE?G|PSE-EE", ignore_case = TRUE)) ~ "Socialistas",
+    str_detect(descripcion, regex("PARTIDO POPULAR|PARTIT POPULAR|\\bPP\\b|\\bP\\.P\\.\\b|ALIANZA POPULAR|COALICI[OÓ]N POPULAR|AP-PDP", ignore_case = TRUE)) ~ "Populares",
+    str_detect(descripcion, regex("CIUDADANOS-PARTIDO DE LA CIUDADANÍA|CIUTADANS|\\bC'?S\\b", ignore_case = TRUE)) ~ "Ciudadanos",
+    str_detect(descripcion, regex("UNION DE CENTRO DEMOCRATICO|\\bUCD\\b", ignore_case = TRUE)) ~ "UCD",
+    str_detect(descripcion, regex("CENTRO DEMOCRATICO Y SOCIAL|\\bCDS\\b", ignore_case = TRUE)) ~ "CDS",
+    str_detect(descripcion, regex("PARTIDO COMUNISTA DE ESPAÑA|\\bPCE\\b|PSUC-PCE|IZQUIERDA UNIDA|\\bIU\\b|PODEMOS|EN COMÚ PODEM|UNIDAS PODEMOS|UNIDOS PODEMOS|UNIDES PODEM|INICIATIVA PER CATALUNYA|ESQUERRA UNIDA|ESQUERDA UNIDA|ALTERNATIVA GALEGA DE ESQUERDA|\\bSUMAR\\b", ignore_case = TRUE)) ~ "PCE / IU / Podemos / SUMAR",
+    str_detect(descripcion, regex("VOX", ignore_case = TRUE)) ~ "Vox",
+    str_detect(descripcion, regex("CONVERG[EÈ]NCIA I UNI[OÓ]|\\bCIU\\b|JUNTS|JXCAT|DEMOCRÀCIA I LLIBERTAT|PDCAT|PARTIT DEMOCRATA|ESQUERRA REPUBLICANA|\\bERC\\b|ERC-CATS|CONVERGÈNCIA DEMOCRÀTICA DE CATALUNYA", ignore_case = TRUE)) ~ "Nacionalistas catalanes",
+    str_detect(descripcion, regex("BILDU|AMAIUR|HERRI BATASUNA|\\bHB\\b|EUSKADIKO EZK?ERRA|EUSKADIKO EZQUERRA|\\bEE\\b|EUSKO ALKARTASUNA|\\bEA\\b|ARALAR|NACIONALISTA VASCO|NACIONALISTA VAS|EUZKO ALDERDI JELTZALEA|\\bPNV\\b|EAJ-PNV|EAJ/PNV|EUSKAL HERRIA|EUSKAL HERRITARROK|EUROPAR BATASUNA|INIZIATIBA INTERNAZIONALISTA", ignore_case = TRUE)) ~ "Nacionalistas vascos",
+    str_detect(descripcion, regex("blanco", ignore_case = TRUE)) ~ "Votos en blanco",
+    str_detect(descripcion, regex("COALICI[OÓ]N CANARIA|\\bCC\\b|AGRUPACIONES INDEPEND.*CANARIAS|BLOQUE NACIONALISTA GALEGO|\\bBNG\\b|TERUEL EXISTE|COMPROM[IÍ]S|M[AÁ]S PA[IÍ]S|UPN|UNI[OÓ]N DEL PUEBLO NAVARRO|FORO ASTURIAS|PARTIDO REGIONALISTA DE CANTABRIA|\\bPRC\\b|NUEVA CANARIAS|\\bNC\\b|NAVARRA SUMA|PARTIDO ANDALUCISTA|COALICION ANDALUCISTA|\\bPSA\\b|UNIO VALENCIANA|PARTIDO ARAGONES REGIONALISTA", ignore_case = TRUE)) ~ "Otros regionalistas",
+    TRUE ~ "Otros"))
+
+votos_df_europea <- cuotas_europea|> 
+  group_by(fecha, agrupacion) |> 
+  summarise(
+    votos = sum(valor, na.rm = TRUE),
+    .groups = "drop"
+  )
+colores_partido <- c(
+  "Votos en blanco" = "white",
+  "Socialistas" = "red",
+  "Populares" = "blue",
+  "Vox" = "green",
+  "UCD" = "#1B5E20",
+  "Ciudadanos" = "orange",
+  "CDS" = "#D4A017",
+  "PCE / IU / Podemos / SUMAR" = "purple",
+  "Otros" = "grey",
+  "Nacionalistas vascos" = "black",
+  "Nacionalistas catalanes" = "#008B8B",
+  "Otros regionalistas" = "#7F8C8D")
+
+# Congreso con códigos y nombres de provincia
+provincias <- esp_codelist %>%
+  select(cpro, ine.prov.name, codauto, ine.ccaa.name) %>%
+  distinct()
+
+cuotas_congreso_final <- cuotas_congreso |> 
+  mutate(provincia = provincia  |>  
+      str_extract("\\d+") |> 
+      str_pad(width = 2, side = "left", pad = "0")) |> 
+  left_join(provincias, join_by(provincia == cpro))
+```
+
+## La pregunta
+
+- ¿Cómo evolucionaron los resultados electorales en España?
+- ¿Creés que hoy en España se vota menos que en los años de la Transición?
+- ¿Está realmente muerto el bipartidismo?
+- ¿Tu provincia vota siempre igual, o cambia según la elección?
+- ¿Votamos lo mismo en las generales que en las europeas?
+- ¿En qué provincias se gana por goleada y en cuáles por muy poco?
+
+## Electores y votantes en España
+
+```{r}
+p3_votos_electores <- ggplot(data = df_total2,
+             aes(fecha, registro)) +
+  geom_line(aes(group = estado, colour = estado)) +
+  geom_point(aes(group = fecha, colour = estado)) +
+  labs(title = "Evolución de los electores y votantes en España",
+       y = NULL,
+       x = NULL) +
+  scale_y_continuous(
+    labels = scales::label_number(
+      scale = 1/1000000, suffix = "M")) +
+  theme_minimal() +
+  theme(legend.position = "bottom",
+        legend.title = element_text(face = "bold", size = 11),
+        legend.text = element_text(size = 10),
+        legend.key = element_blank()) 
+
+ggplotly(p = p3_votos_electores, width = 1450, height = 700)
+  
+```
+
+## Participación en las elecciones al Congreso
+
+```{r}
+df_ancho <- df_total2 %>%
+  pivot_wider(
+    names_from = estado,
+    values_from = registro) |> 
+  mutate(participacion_pct = (total_votantes / total_electores) * 100)
+
+p4_participacion <- ggplot(data = df_ancho,
+             aes(fecha, participacion_pct)) +
+  geom_line(colour = "steelblue") +
+  geom_point(colour = "black") +
+  labs(title = "Porcentaje de participación en las elecciones al congreso",
+       y = NULL,
+       x = NULL) +
+  geom_smooth(method = "lm", se = FALSE) +
+  scale_y_continuous(limits = c(50,100),
+    labels = scales::label_number(suffix = "%")) +
+  theme_minimal() +
+  theme(legend.position = "bottom",
+        legend.title = element_text(face = "bold", size = 11),
+        legend.text = element_text(size = 10),
+        legend.key = element_blank()) 
+
+ggplotly(p = p4_participacion, width = 1450, height = 700)
+```
+
+## ¿Qué sucede con el bipartidismo? Congreso
+```{r}
+k1<- ggplot(votos_congreso, aes(x = factor(fecha), y = votos, fill = agrupacion)) +
+  geom_col_interactive(aes(tooltip = paste0("<b>","Fecha:",fecha,"<br>",
+                                            "<b>","Votos:",votos,"<br>",
+                                            "<b>","Agrupación:",agrupacion)),
+                           width = 0.8, color="black")+
+  scale_fill_manual(values = colores_partido) +
+  scale_y_continuous(labels = scales::label_number(scale = 1/1000000,
+                                                   suffix = "M")) +
+  labs(
+    title = "Resultados en elecciones generales (Congreso)",
+    x = NULL,
+    y = NULL,
+    fill = "Agrupación política|",
+    caption = "Fuente:Ministerio del Interior" 
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    axis.text.x = element_text(angle = 45, hjust = 1.1)
+  )
+girafe(ggobj = k1, width_svg = 14, height_svg = 7)
+```
+
+## ¿Qué sucede con el bipartidismo? Europeas
+
+```{r}
+k2<- ggplot(votos_df_europea, aes(x = factor(fecha), y = votos, fill = agrupacion)) +
+  geom_col_interactive(aes(tooltip = paste0("<b>","Fecha:",fecha,"<br>",
+                                            "<b>","Votos:",votos,"<br>",
+                                            "<b>","Agrupación:",agrupacion)),
+                       width = 0.8, color="black")+
+  scale_fill_manual(values = colores_partido) +
+  scale_y_continuous(labels = scales::label_number(scale = 1/1000000,
+                                                   suffix = "M")) +
+  labs(
+    title = "Resultados en elecciones europeas",
+    x = NULL,
+    y = NULL,
+    fill = "Agrupación política |",
+    caption = "Fuente:Ministerio del Interior" 
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "right",
+    axis.text.x = element_text(angle = 45, hjust = 1.1)
+  )
+girafe(ggobj = k2, width_svg = 14, height_svg = 7)
+```
+
+## Peso de los dos partidos más votados
+
+```{r}
+total <- votos_congreso %>% 
+  group_by(fecha) %>% 
+  summarise(votos_to = sum(votos)) %>% 
+  ungroup()
+bipartidismo <- votos_congreso %>%
+  group_by(fecha) %>%
+  slice_max(order_by = votos, n = 2) %>% 
+  summarise(votos_bi = sum(votos)) %>% 
+  ungroup() %>%
+  left_join(total,join_by(fecha)) %>% 
+  mutate(Porcentaje = (votos_bi/votos_to)*100)
+bipartidismo_1 <- ggplot(data = bipartidismo,
+             aes(fecha, Porcentaje)) +
+  geom_line(colour = "steelblue") +
+  geom_point(colour = "black") +
+  geom_smooth(method = "lm", se = FALSE) +
+  labs(title = "Porcentaje de votos hacia los principales partidos políticos",
+       y = NULL,
+       x = NULL) +
+  scale_y_continuous(limits = c(0,100),
+    labels = scales::label_number(suffix = "%")) +
+  theme_minimal() +
+  theme(legend.position = "bottom",
+        legend.title = element_text(face = "bold", size = 11),
+        legend.text = element_text(size = 10),
+        legend.key = element_blank()) 
+
+ggplotly(p = bipartidismo_1, width = 1450, height = 700)
+```
+
+## ¿Persisten las preferencias provinciales? Congreso
+
+```{r}
+ganador_congreso <- cuotas_congreso_final |> 
+  group_by(provincia, fecha) |> 
+  slice_max(order_by = valor, n = 1) |> 
+  ungroup()
+
+mapa_prov <- esp_get_prov(moveCAN = TRUE)
+mapa_datos_congreso <- mapa_prov %>% 
+  left_join(ganador_congreso, join_by(cpro == provincia))
+
+mapa_animado <- ggplot(mapa_datos_congreso) +
+  geom_sf(aes(fill = agrupacion, geometry = geometry),
+          color = "white", size = 0.1) +
+  scale_fill_manual(
+    name = "Agrupación política",
+    values = colores_partido) +
+  transition_manual(fecha) +
+  labs(title = "Agrupación política más votada por provincia, evolución",
+       subtitle = "Elecciones:{current_frame}",
+       caption = "Elecciones al Congreso") +
+  ease_aes("linear")
+
+animate(mapa_animado, renderer = gifski_renderer(),
+        duration = 35,
+        fps = 4,
+        units = "px",
+        width = 1400,
+        height = 700,
+        res = 130)
+```
+
+## Preferencias provinciales: europeas
+
+```{r}
+#| out-width: "100%"
+cuotas_europea <- cuotas_europea %>% 
+  group_by(fecha, provincia, agrupacion) %>% 
+  summarise("porcentaje agrupacion" = sum(porcentaje), .groups = "drop")
+provincias <- esp_codelist %>%
+  select(cpro, ine.prov.name, codauto, ine.ccaa.name) %>%
+  distinct()
+cuotas_europea <- cuotas_europea %>% 
+  mutate(
+    provincia = provincia %>% 
+      str_extract("\\d+") %>%
+      str_pad(width = 2, side = "left", pad = "0")
+  ) %>% 
+  left_join(provincias, join_by(provincia == cpro))
+ganador_prov <- cuotas_europea %>% 
+  group_by(provincia, fecha) %>% 
+  slice_max(`porcentaje agrupacion`) %>% 
+  ungroup()
+mapa_datos <- mapa_prov %>% 
+  left_join(ganador_prov, join_by(cpro == provincia))
+p1 <- mapa_datos %>% 
+  ggplot() + 
+  geom_sf(aes(fill = agrupacion)) +
+  facet_wrap(~ fecha)+
+  scale_fill_manual(name = "Agrupación",
+                    values = c(
+    "Socialistas" = "red",
+    "Populares" = "blue",
+    "Vox" = "green",
+    "UCD" = "#1B5E20",
+    "Ciudadanos" = "orange",
+    "CDS" = "#D4A017",
+    "PCE / IU / Podemos / SUMAR" = "purple",
+    "Otros" = "grey",
+    "Nacionalistas vascos" = "black",
+    "Nacionalistas catalanes" = "#008B8B",
+    "Otros regionalistas" = "#7F8C8D")) +
+  theme_void() +
+  labs(title = "Agrupación política más votada por provincia, evolución",
+       subtitle = "Elecciones Europeas")
+
+p1
+```
+
+## Victorias y márgenes: Congreso 2023
+
+```{r}
+ultimas_congreso <- cuotas_congreso_final |> 
+  filter(fecha %in% "2023-07-23") |> 
+  group_by(fecha, provincia, agrupacion) |> 
+  summarise(porcentaje_agrupacion = sum(porcentaje)) |> 
+  arrange(desc(porcentaje_agrupacion), by_group = TRUE) |> 
+  summarise(ganador = first(agrupacion),
+            margen = porcentaje_agrupacion[1] - porcentaje_agrupacion[2]) |> 
+  ungroup() 
+
+ultimas_congreso <- left_join(ultimas_congreso, mapa_prov, join_by(provincia == cpro))
+
+
+p_calor_congreso <- ggplot(ultimas_congreso) +
+  geom_sf_interactive(aes(geometry = geometry, 
+                          fill = ganador , alpha = margen,
+                          tooltip = paste("<b>","Provincia:",ine.prov.name, "<br>",
+                                          "<b>","Margen de victoria:",margen,"%")), 
+                      color = "white") +
+  scale_fill_manual(name = "Partido Ganador",
+                    values = colores_partido) +
+  scale_alpha_continuous(name = "Margen de victoria (%)",
+                         range = c(0.35, 1),
+                         breaks = c(10, 20, 30),
+                         labels = c("< 10", "10 - 20", "> 20")) +
+       labs(title = "Resultados y márgenes de victoria",
+       subtitle = "Elecciones generales (Congreso), 2023") +
+  theme_void()
+
+girafe(ggobj = p_calor_congreso, width_svg = 14, height_svg = 7)
+```
+
+## Victorias y márgenes: europeas 2024
+
+```{r}
+#| out-width: "100%"
+ultimas <- cuotas_europea %>%
+  filter(fecha == "2024-06-09") %>%
+  group_by(provincia, fecha) %>%
+  arrange(desc(`porcentaje agrupacion`), .by_group = TRUE) %>%
+  summarise(ganador = first(agrupacion),
+            margen = `porcentaje agrupacion`[1] - `porcentaje agrupacion`[2],
+            .groups = "drop")
+p2 <- mapa_prov %>%
+  left_join(ultimas, join_by(cpro == provincia)) %>%
+  ggplot() +
+  geom_sf(aes(fill = ganador , alpha = margen), color = "white") +
+  geom_sf(data = esp_get_can_box()) +
+  scale_fill_manual(values = c(
+    "Socialistas" = "red",
+    "Populares" = "blue",
+    "Vox" = "green",
+    "UCD" = "#1B5E20",
+    "Ciudadanos" = "orange",
+    "CDS" = "#D4A017",
+    "PCE / IU / Podemos / SUMAR" = "purple",
+    "Nacionalistas vascos" = "black",
+    "Nacionalistas catalanes" = "#008B8B",
+    "Otros regionalistas" = "#7F8C8D")) +
+  scale_alpha_continuous(name = "Margen de victoria (%)",
+                         range = c(0.35, 1),
+                         breaks = c(10, 20, 30),
+                         labels = c("< 10", "10 - 20", "> 20")) +
+  labs(title = "Resultados y márgenes de victoria",
+       subtitle = "Elecciones europeas, 2024",
+       fill = NULL, alpha = NULL) +
+  theme_void()
+p2
+```
+
+
+## Conclusiones
+
+- A grandes rasgos, el país se tiñe intermitentemente de rojo y azul cada ciclo electoral.
+- A pesar de la erosión del bipartidismo, el PP y el PSOE siguen siendo los principales partidos políticos del país.
+- Los nacionalismos regionales mantienen férrea dominancia de Cataluña y el País Vasco.
+- El análisis muestra cómo cambiaron la participación, el reparto del poder político y la distribución territorial del voto.
+- Entre 1977 y 2023, el censo creció de forma constante, de unos 23,5 millones de electores a más de 37,4 millones.
+- El número de votantes no creció al mismo ritmo: varía según el contexto, la movilización y la abstención de cada elección.
+- Los mapas provinciales muestran quién gana y también cuánto margen de victoria hubo en cada elección, lo cual nos dice si fue un victoria holgada para el ganador, o una victoria ajustada.
+
+
+ ![](imagenes/sanchez.webp){ fig-align="center" width="50%"}
